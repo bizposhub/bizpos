@@ -1,0 +1,776 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================
+    // GLOBAL PRIMITIVES & RBAC HELPERS
+    // =========================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true && ('email' in request.auth.token) && request.auth.token.email is string;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 2 && slug.size() <= 80 && slug.matches('^[a-z0-9-]+$');
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 5 && val.size() <= 160 && val.matches('^[^@ ]+@[^@ ]+\\.[^@ ]+$');
+    }
+
+    function isValidImageRef(url, maxLen) {
+      return url is string && url.size() <= maxLen && (
+        url == ''
+        || (url.size() >= 1 && url[0:1] == '/')
+        || (url.size() >= 8 && url[0:8] == 'https://')
+        || (url.size() >= 23 && url[0:23] == 'data:image/jpeg;base64,')
+        || (url.size() >= 22 && url[0:22] == 'data:image/jpg;base64,')
+        || (url.size() >= 22 && url[0:22] == 'data:image/png;base64,')
+        || (url.size() >= 23 && url[0:23] == 'data:image/webp;base64,')
+      );
+    }
+
+    function memberPath(businessId, uid) {
+      return /databases/$(database)/documents/businesses/$(businessId)/members/$(uid);
+    }
+
+    function businessPath(businessId) {
+      return /databases/$(database)/documents/businesses/$(businessId);
+    }
+
+    function isActiveMember(businessId) {
+      return isVerified()
+        && exists(memberPath(businessId, request.auth.uid))
+        && get(memberPath(businessId, request.auth.uid)).data.status == 'active';
+    }
+
+    function memberRole(businessId) {
+      return get(memberPath(businessId, request.auth.uid)).data.role;
+    }
+
+    function isBusinessOwner(businessId) {
+      return isActiveMember(businessId) && memberRole(businessId) == 'owner';
+    }
+
+    function isCashierOrOwner(businessId) {
+      return isActiveMember(businessId) && (memberRole(businessId) == 'owner' || memberRole(businessId) == 'kasir');
+    }
+
+    function canCashierCancel(businessId) {
+      return isCashierOrOwner(businessId) && (
+        memberRole(businessId) == 'owner'
+        || (exists(businessPath(businessId)) && get(businessPath(businessId)).data.allowCashierCancel == true)
+      );
+    }
+
+    function isValidOrderStatus(s) {
+      return s in ['baru', 'dikonfirmasi', 'diproses', 'selesai', 'dibatalkan'];
+    }
+
+    function isValidPaymentStatus(s) {
+      return s in ['belum_dibayar', 'dibayar', 'dikembalikan'];
+    }
+
+    function isValidPaymentMethod(m) {
+      return m in ['tunai', 'qris', 'transfer', 'ewallet'];
+    }
+
+    function isValidPaymentMethodsMap(pm) {
+      return pm is map
+        && pm.keys().hasAll(['tunaiEnabled', 'qrisEnabled', 'transferEnabled', 'ewalletEnabled'])
+        && pm.keys().hasOnly(['tunaiEnabled', 'qrisEnabled', 'qrisLabel', 'qrisAccountInfo', 'transferEnabled', 'transferBankInfo', 'ewalletEnabled', 'ewalletInfo'])
+        && pm.tunaiEnabled is bool
+        && pm.qrisEnabled is bool
+        && pm.transferEnabled is bool
+        && pm.ewalletEnabled is bool
+        && (!('qrisLabel' in pm) || (pm.qrisLabel is string && pm.qrisLabel.size() <= 80))
+        && (!('qrisAccountInfo' in pm) || (pm.qrisAccountInfo is string && pm.qrisAccountInfo.size() <= 200))
+        && (!('transferBankInfo' in pm) || (pm.transferBankInfo is string && pm.transferBankInfo.size() <= 240))
+        && (!('ewalletInfo' in pm) || (pm.ewalletInfo is string && pm.ewalletInfo.size() <= 240));
+    }
+
+    // =========================================================
+    // ENTITY VALIDATION BLUEPRINTS
+    // =========================================================
+    function isValidUserProfile(d, uid) {
+      return d.uid is string && d.uid == uid
+        && isValidEmail(d.email)
+        && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 100
+        && (!('activeBusinessId' in d) || d.activeBusinessId == null || (d.activeBusinessId is string && d.activeBusinessId.size() <= 128))
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidUserMembership(d, businessId) {
+      return d.businessId is string && d.businessId == businessId
+        && d.businessName is string && d.businessName.size() >= 1 && d.businessName.size() <= 100
+        && isValidSlug(d.businessSlug)
+        && d.role in ['owner', 'kasir', 'staf']
+        && d.status in ['active', 'revoked']
+        && d.joinedAt is timestamp;
+    }
+
+    function isValidBusinessSlug(d, slug) {
+      return d.slug is string && d.slug == slug && isValidSlug(slug)
+        && isValidId(d.businessId)
+        && isValidId(d.ownerUid)
+        && d.isActive is bool
+        && d.createdAt is timestamp;
+    }
+
+    function isValidBusiness(d, businessId) {
+      return d.id is string && d.id == businessId
+        && d.name is string && d.name.size() >= 2 && d.name.size() <= 100
+        && isValidSlug(d.slug)
+        && d.category is string && d.category.size() >= 1 && d.category.size() <= 40
+        && (!('tagline' in d) || (d.tagline is string && d.tagline.size() <= 160))
+        && (!('address' in d) || (d.address is string && d.address.size() <= 240))
+        && (!('phone' in d) || (d.phone is string && d.phone.size() <= 40))
+        && (!('logoUrl' in d) || isValidImageRef(d.logoUrl, 65000))
+        && isValidId(d.ownerUid)
+        && d.isActive is bool
+        && (!('receiptFooter' in d) || (d.receiptFooter is string && d.receiptFooter.size() <= 200))
+        && d.taxEnabled is bool
+        && d.taxRatePercent is number && d.taxRatePercent >= 0 && d.taxRatePercent <= 30
+        && d.allowCashierCancel is bool
+        && d.allowCashierReports is bool
+        && isValidPaymentMethodsMap(d.paymentMethods)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidBusinessMember(d, businessId, memberUid) {
+      return d.uid is string && d.uid == memberUid && isValidId(memberUid)
+        && d.businessId is string && d.businessId == businessId
+        && isValidEmail(d.email)
+        && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 100
+        && d.role in ['owner', 'kasir', 'staf']
+        && d.status in ['active', 'revoked']
+        && isValidId(d.invitedBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidInvite(d, inviteId) {
+      return d.id is string && d.id == inviteId
+        && isValidId(d.businessId)
+        && d.businessName is string && d.businessName.size() >= 1 && d.businessName.size() <= 100
+        && isValidSlug(d.businessSlug)
+        && isValidEmail(d.email)
+        && d.role in ['kasir', 'staf']
+        && d.status in ['pending', 'accepted', 'revoked']
+        && isValidId(d.invitedBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCategory(d, businessId, categoryId) {
+      return d.id is string && d.id == categoryId
+        && d.businessId is string && d.businessId == businessId
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 60
+        && (!('imageUrl' in d) || isValidImageRef(d.imageUrl, 65000))
+        && d.sortOrder is number && d.sortOrder >= 0 && d.sortOrder <= 10000
+        && d.isActive is bool
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidProduct(d, businessId, productId) {
+      return d.id is string && d.id == productId
+        && d.businessId is string && d.businessId == businessId
+        && isValidId(d.categoryId)
+        && d.categoryName is string && d.categoryName.size() >= 1 && d.categoryName.size() <= 60
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 100
+        && (!('description' in d) || (d.description is string && d.description.size() <= 300))
+        && d.price is number && d.price >= 0 && d.price <= 100000000
+        && d.stock is number && d.stock >= 0 && d.stock <= 1000000
+        && d.lowStockThreshold is number && d.lowStockThreshold >= 0 && d.lowStockThreshold <= 10000
+        && (!('imageUrl' in d) || isValidImageRef(d.imageUrl, 150000))
+        && (!('sku' in d) || (d.sku is string && d.sku.size() <= 40))
+        && (!('recipeItems' in d) || (d.recipeItems is list && d.recipeItems.size() <= 15))
+        && d.isAvailable is bool
+        && d.isActive is bool
+        && d.sortOrder is number && d.sortOrder >= 0 && d.sortOrder <= 10000
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidIngredientUnit(u) {
+      return u in ['gram', 'ml', 'pcs', 'kg', 'liter', 'pack', 'sachet'];
+    }
+
+    function isValidIngredient(d, businessId, ingredientId) {
+      return d.id is string && d.id == ingredientId
+        && d.businessId is string && d.businessId == businessId
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 100
+        && isValidIngredientUnit(d.unit)
+        && d.stock is number && d.stock >= 0 && d.stock <= 10000000
+        && d.minStock is number && d.minStock >= 0 && d.minStock <= 10000000
+        && (!('costPerUnit' in d) || (d.costPerUnit is number && d.costPerUnit >= 0 && d.costPerUnit <= 100000000))
+        && (!('supplier' in d) || (d.supplier is string && d.supplier.size() <= 120))
+        && d.isActive is bool
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidIngredientLog(d, businessId, logId) {
+      return d.id is string && d.id == logId
+        && d.businessId is string && d.businessId == businessId
+        && isValidId(d.ingredientId)
+        && d.ingredientName is string && d.ingredientName.size() >= 1 && d.ingredientName.size() <= 100
+        && isValidIngredientUnit(d.unit)
+        && d.changeQty is number && d.changeQty >= -10000000 && d.changeQty <= 10000000
+        && d.previousStock is number && d.previousStock >= 0
+        && d.newStock is number && d.newStock >= 0
+        && d.reason in ['restock', 'usage', 'waste', 'adjust']
+        && (!('orderId' in d) || (d.orderId is string && d.orderId.size() <= 128))
+        && (!('orderNumber' in d) || (d.orderNumber is string && d.orderNumber.size() <= 40))
+        && (!('note' in d) || (d.note is string && d.note.size() <= 200))
+        && isValidId(d.actorUid)
+        && d.actorName is string && d.actorName.size() >= 1 && d.actorName.size() <= 100
+        && d.createdAt is timestamp;
+    }
+
+    function isValidOrderItem(item) {
+      return item is map
+        && item.keys().hasAll(['productId', 'name', 'unitPrice', 'qty', 'lineTotal'])
+        && item.keys().hasOnly(['productId', 'name', 'unitPrice', 'qty', 'note', 'lineTotal'])
+        && isValidId(item.productId)
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 100
+        && item.unitPrice is number && item.unitPrice >= 0 && item.unitPrice <= 100000000
+        && item.qty is number && item.qty >= 1 && item.qty <= 99
+        && (!('note' in item) || (item.note is string && item.note.size() <= 160))
+        && item.lineTotal is number && item.lineTotal == item.unitPrice * item.qty;
+    }
+
+    function isValidOrder(d, businessId, orderId) {
+      return d.id is string && d.id == orderId
+        && d.orderNumber is string && d.orderNumber.size() >= 4 && d.orderNumber.size() <= 40
+        && isValidId(d.trackingCode) && d.trackingCode.size() <= 40
+        && d.idempotencyKey is string && d.idempotencyKey == orderId
+        && d.businessId is string && d.businessId == businessId
+        && d.source in ['qr_catalog', 'pos_direct']
+        && d.orderType in ['dine_in', 'takeaway']
+        && (!('tableLabel' in d) || (d.tableLabel is string && d.tableLabel.size() <= 30))
+        && (!('customerName' in d) || (d.customerName is string && d.customerName.size() <= 80))
+        && (!('orderNote' in d) || (d.orderNote is string && d.orderNote.size() <= 300))
+        && d.items is list && d.items.size() >= 1 && d.items.size() <= 25
+        && isValidOrderItem(d.items[0])
+        && (d.items.size() < 2 || isValidOrderItem(d.items[1]))
+        && (d.items.size() < 3 || isValidOrderItem(d.items[2]))
+        && d.itemCount is number && d.itemCount >= 1 && d.itemCount <= 500
+        && d.subtotal is number && d.subtotal >= 0 && d.subtotal <= 1000000000
+        && d.taxRatePercent is number && d.taxRatePercent >= 0 && d.taxRatePercent <= 30
+        && d.taxAmount is number && d.taxAmount >= 0 && d.taxAmount <= 300000000
+        && d.total is number && d.total == d.subtotal + d.taxAmount
+        && isValidOrderStatus(d.orderStatus)
+        && isValidPaymentStatus(d.paymentStatus)
+        && isValidPaymentMethod(d.paymentMethod)
+        && (!('paymentReference' in d) || (d.paymentReference is string && d.paymentReference.size() <= 100))
+        && (!('cashTendered' in d) || (d.cashTendered is number && d.cashTendered >= 0 && d.cashTendered <= 1000000000))
+        && (!('changeAmount' in d) || (d.changeAmount is number && d.changeAmount >= 0 && d.changeAmount <= 1000000000))
+        && (!('paymentConfirmedBy' in d) || (d.paymentConfirmedBy is string && d.paymentConfirmedBy.size() <= 128))
+        && (!('paymentConfirmedName' in d) || (d.paymentConfirmedName is string && d.paymentConfirmedName.size() <= 100))
+        && (!('cancelReason' in d) || (d.cancelReason is string && d.cancelReason.size() <= 240))
+        && (!('cancelledBy' in d) || (d.cancelledBy is string && d.cancelledBy.size() <= 128))
+        && (!('refundReason' in d) || (d.refundReason is string && d.refundReason.size() <= 240))
+        && (!('refundedBy' in d) || (d.refundedBy is string && d.refundedBy.size() <= 128))
+        && d.stockDeducted is bool
+        && d.stockRestored is bool
+        && (!('createdByUid' in d) || (d.createdByUid is string && d.createdByUid.size() <= 128))
+        && (!('createdByName' in d) || (d.createdByName is string && d.createdByName.size() <= 100))
+        && d.dateKey is string && d.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidPublicOrder(d, trackingCode) {
+      return d.trackingCode is string && d.trackingCode == trackingCode && trackingCode.size() <= 40
+        && isValidId(d.orderId)
+        && d.orderNumber is string && d.orderNumber.size() >= 4 && d.orderNumber.size() <= 40
+        && isValidId(d.businessId)
+        && d.businessName is string && d.businessName.size() >= 1 && d.businessName.size() <= 100
+        && isValidSlug(d.businessSlug)
+        && d.orderType in ['dine_in', 'takeaway']
+        && (!('tableLabel' in d) || (d.tableLabel is string && d.tableLabel.size() <= 30))
+        && isValidOrderStatus(d.orderStatus)
+        && isValidPaymentStatus(d.paymentStatus)
+        && isValidPaymentMethod(d.paymentMethod)
+        && d.itemCount is number && d.itemCount >= 1 && d.itemCount <= 500
+        && d.itemSummary is string && d.itemSummary.size() >= 1 && d.itemSummary.size() <= 300
+        && d.subtotal is number && d.subtotal >= 0
+        && d.taxAmount is number && d.taxAmount >= 0
+        && d.total is number && d.total == d.subtotal + d.taxAmount
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidStockLog(d, businessId, logId) {
+      return d.id is string && d.id == logId
+        && d.businessId is string && d.businessId == businessId
+        && isValidId(d.productId)
+        && d.productName is string && d.productName.size() >= 1 && d.productName.size() <= 100
+        && (!('orderId' in d) || (d.orderId is string && d.orderId.size() <= 128))
+        && (!('orderNumber' in d) || (d.orderNumber is string && d.orderNumber.size() <= 40))
+        && d.changeQty is number && d.changeQty >= -100000 && d.changeQty <= 100000
+        && d.previousStock is number && d.previousStock >= 0
+        && d.newStock is number && d.newStock >= 0
+        && d.reason in ['sale', 'cancel_restore', 'manual_adjust']
+        && (!('note' in d) || (d.note is string && d.note.size() <= 200))
+        && isValidId(d.actorUid)
+        && d.actorName is string && d.actorName.size() >= 1 && d.actorName.size() <= 100
+        && d.createdAt is timestamp;
+    }
+
+    function isValidTable(d, businessId, tableId) {
+      return d.id is string && d.id == tableId
+        && d.businessId is string && d.businessId == businessId
+        && d.label is string && d.label.size() >= 1 && d.label.size() <= 30
+        && (!('note' in d) || (d.note is string && d.note.size() <= 120))
+        && d.createdAt is timestamp;
+    }
+
+    // =========================================================
+    // 1. USERS (Strictly private PII isolation)
+    // =========================================================
+    match /users/{uid} {
+      allow get: if isVerified() && isValidId(uid) && request.auth.uid == uid;
+      allow create: if isVerified() && isValidId(uid) && request.auth.uid == uid
+        && incoming().keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'displayName', 'activeBusinessId', 'createdAt', 'updatedAt'])
+        && isValidUserProfile(incoming(), uid)
+        && incoming().email == request.auth.token.email.lower()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(uid) && request.auth.uid == uid
+        && isValidUserProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeBusinessId', 'updatedAt']);
+    }
+
+    // =========================================================
+    // 2. USER MEMBERSHIPS INDEX
+    // =========================================================
+    match /userMemberships/{uid}/businesses/{businessId} {
+      allow get: if isVerified() && isValidId(uid) && isValidId(businessId) && request.auth.uid == uid;
+      allow list: if isVerified() && request.auth.uid == uid;
+      allow create: if isVerified() && isValidId(uid) && isValidId(businessId)
+        && incoming().keys().hasAll(['businessId', 'businessName', 'businessSlug', 'role', 'status', 'joinedAt'])
+        && incoming().keys().hasOnly(['businessId', 'businessName', 'businessSlug', 'role', 'status', 'joinedAt'])
+        && isValidUserMembership(incoming(), businessId)
+        && incoming().joinedAt == request.time
+        && (
+          (request.auth.uid == uid && incoming().role == 'owner' && getAfter(businessPath(businessId)).data.ownerUid == uid)
+          || (request.auth.uid == uid && incoming().role in ['kasir', 'staf'] && getAfter(memberPath(businessId, uid)).data.role == incoming().role)
+          || isBusinessOwner(businessId)
+        );
+      allow update: if isVerified() && isValidId(uid) && isValidId(businessId)
+        && isValidUserMembership(incoming(), businessId)
+        && incoming().businessId == existing().businessId
+        && incoming().joinedAt == existing().joinedAt
+        && isBusinessOwner(businessId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'businessSlug', 'role', 'status']);
+      allow delete: if isVerified() && isValidId(uid) && isValidId(businessId) && isBusinessOwner(businessId);
+    }
+
+    // =========================================================
+    // 3. BUSINESS SLUGS (Public lookup by slug only, no list)
+    // =========================================================
+    match /businessSlugs/{slug} {
+      allow get: if isValidSlug(slug);
+      allow create: if isVerified() && isValidSlug(slug)
+        && incoming().keys().hasAll(['slug', 'businessId', 'ownerUid', 'isActive', 'createdAt'])
+        && incoming().keys().hasOnly(['slug', 'businessId', 'ownerUid', 'isActive', 'createdAt'])
+        && isValidBusinessSlug(incoming(), slug)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && getAfter(businessPath(incoming().businessId)).data.ownerUid == request.auth.uid
+        && getAfter(businessPath(incoming().businessId)).data.slug == slug;
+      allow update: if isVerified() && isValidSlug(slug)
+        && isValidBusinessSlug(incoming(), slug)
+        && isBusinessOwner(existing().businessId)
+        && incoming().slug == existing().slug
+        && incoming().businessId == existing().businessId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isActive']);
+      allow delete: if isVerified() && isValidSlug(slug) && isBusinessOwner(existing().businessId);
+    }
+
+    // =========================================================
+    // 4. STAFF INVITES (Email-scoped lookup)
+    // =========================================================
+    match /invites/{inviteId} {
+      allow get: if isVerified() && isValidId(inviteId) && (
+        existing().email == request.auth.token.email.lower()
+        || isBusinessOwner(existing().businessId)
+      );
+      allow list: if isVerified() && (
+        resource.data.email == request.auth.token.email.lower()
+        || (resource.data.businessId is string && isBusinessOwner(resource.data.businessId))
+      );
+      allow create: if isVerified() && isValidId(inviteId)
+        && incoming().keys().hasAll(['id', 'businessId', 'businessName', 'businessSlug', 'email', 'role', 'status', 'invitedBy', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'businessSlug', 'email', 'role', 'status', 'invitedBy', 'createdAt', 'updatedAt'])
+        && isValidInvite(incoming(), inviteId)
+        && incoming().status == 'pending'
+        && incoming().invitedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isBusinessOwner(incoming().businessId);
+      allow update: if isVerified() && isValidId(inviteId)
+        && isValidInvite(incoming(), inviteId)
+        && incoming().id == existing().id
+        && incoming().businessId == existing().businessId
+        && incoming().email == existing().email
+        && incoming().invitedBy == existing().invitedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isBusinessOwner(existing().businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'updatedAt']))
+          || (existing().status == 'pending' && incoming().status == 'accepted' && existing().email == request.auth.token.email.lower() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isVerified() && isValidId(inviteId) && isBusinessOwner(existing().businessId);
+    }
+
+    // =========================================================
+    // 5. BUSINESSES (Multi-tenant Root)
+    // =========================================================
+    match /businesses/{businessId} {
+      // Public get allowed only when active (no list allowed to prevent tenant scraping)
+      allow get: if isValidId(businessId) && (existing().isActive == true || isActiveMember(businessId));
+      allow create: if isVerified() && isValidId(businessId)
+        && incoming().keys().hasAll(['id', 'name', 'slug', 'category', 'ownerUid', 'isActive', 'taxEnabled', 'taxRatePercent', 'allowCashierCancel', 'allowCashierReports', 'paymentMethods', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'name', 'slug', 'category', 'tagline', 'address', 'phone', 'logoUrl', 'ownerUid', 'isActive', 'receiptFooter', 'taxEnabled', 'taxRatePercent', 'allowCashierCancel', 'allowCashierReports', 'paymentMethods', 'createdAt', 'updatedAt'])
+        && isValidBusiness(incoming(), businessId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && getAfter(memberPath(businessId, request.auth.uid)).data.role == 'owner'
+        && getAfter(/databases/$(database)/documents/businessSlugs/$(incoming().slug)).data.businessId == businessId;
+      allow update: if isVerified() && isValidId(businessId)
+        && isValidBusiness(incoming(), businessId)
+        && isBusinessOwner(businessId)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().slug == existing().slug
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'tagline', 'address', 'phone', 'logoUrl', 'isActive',
+          'receiptFooter', 'taxEnabled', 'taxRatePercent',
+          'allowCashierCancel', 'allowCashierReports', 'paymentMethods', 'updatedAt'
+        ]);
+
+      // ---------------------------------------------------------
+      // 5a. MEMBERS (RBAC Source of Truth)
+      // ---------------------------------------------------------
+      match /members/{memberUid} {
+        allow get: if isVerified() && isValidId(businessId) && isValidId(memberUid) && (
+          request.auth.uid == memberUid || isActiveMember(businessId)
+        );
+        allow list: if isActiveMember(businessId);
+        allow create: if isVerified() && isValidId(businessId) && isValidId(memberUid)
+          && incoming().keys().hasAll(['uid', 'businessId', 'email', 'displayName', 'role', 'status', 'invitedBy', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'businessId', 'email', 'displayName', 'role', 'status', 'invitedBy', 'createdAt', 'updatedAt'])
+          && isValidBusinessMember(incoming(), businessId, memberUid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            // Case 1: Owner bootstrapping own membership atomically when creating business
+            (request.auth.uid == memberUid
+              && incoming().role == 'owner'
+              && incoming().status == 'active'
+              && incoming().email == request.auth.token.email.lower()
+              && incoming().invitedBy == memberUid
+              && getAfter(businessPath(businessId)).data.ownerUid == memberUid)
+            // Case 2: Existing owner adding/re-adding staff
+            || isBusinessOwner(businessId)
+            // Case 3: Invited user accepting a valid pending invite atomically
+            || (request.auth.uid == memberUid
+              && incoming().role in ['kasir', 'staf']
+              && incoming().status == 'active'
+              && incoming().email == request.auth.token.email.lower()
+              && exists(/databases/$(database)/documents/invites/$(businessId + '__' + request.auth.token.email.lower().replace('[^a-z0-9]', '_')))
+              && get(/databases/$(database)/documents/invites/$(businessId + '__' + request.auth.token.email.lower().replace('[^a-z0-9]', '_'))).data.status == 'pending'
+              && get(/databases/$(database)/documents/invites/$(businessId + '__' + request.auth.token.email.lower().replace('[^a-z0-9]', '_'))).data.email == request.auth.token.email.lower()
+              && get(/databases/$(database)/documents/invites/$(businessId + '__' + request.auth.token.email.lower().replace('[^a-z0-9]', '_'))).data.role == incoming().role
+              && getAfter(/databases/$(database)/documents/invites/$(businessId + '__' + request.auth.token.email.lower().replace('[^a-z0-9]', '_'))).data.status == 'accepted'
+            )
+          );
+        allow update: if isVerified() && isValidId(businessId) && isValidId(memberUid)
+          && isValidBusinessMember(incoming(), businessId, memberUid)
+          && isBusinessOwner(businessId)
+          && incoming().uid == existing().uid
+          && incoming().businessId == existing().businessId
+          && incoming().email == existing().email
+          && incoming().invitedBy == existing().invitedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'displayName', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(businessId) && isValidId(memberUid)
+          && isBusinessOwner(businessId)
+          && memberUid != request.auth.uid;
+      }
+
+      // ---------------------------------------------------------
+      // 5b. CATEGORIES (Public active catalog read; owner write)
+      // ---------------------------------------------------------
+      match /categories/{categoryId} {
+        allow get: if isValidId(businessId) && isValidId(categoryId) && (
+          existing().isActive == true || isActiveMember(businessId)
+        );
+        allow list: if resource.data.isActive == true || isActiveMember(businessId);
+        allow create: if isVerified() && isValidId(businessId) && isValidId(categoryId)
+          && incoming().keys().hasAll(['id', 'businessId', 'name', 'sortOrder', 'isActive', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['id', 'businessId', 'name', 'imageUrl', 'sortOrder', 'isActive', 'createdAt', 'updatedAt'])
+          && isValidCategory(incoming(), businessId, categoryId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId);
+        allow update: if isVerified() && isValidId(businessId) && isValidId(categoryId)
+          && isValidCategory(incoming(), businessId, categoryId)
+          && isBusinessOwner(businessId)
+          && incoming().id == existing().id
+          && incoming().businessId == existing().businessId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'imageUrl', 'sortOrder', 'isActive', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(businessId) && isValidId(categoryId) && isBusinessOwner(businessId);
+      }
+
+      // ---------------------------------------------------------
+      // 5c. PRODUCTS (Public active read; owner edits price/info; cashier/owner updates stock)
+      // ---------------------------------------------------------
+      match /products/{productId} {
+        allow get: if isValidId(businessId) && isValidId(productId) && (
+          existing().isActive == true || isActiveMember(businessId)
+        );
+        allow list: if resource.data.isActive == true || isActiveMember(businessId);
+        allow create: if isVerified() && isValidId(businessId) && isValidId(productId)
+          && incoming().keys().hasAll(['id', 'businessId', 'categoryId', 'categoryName', 'name', 'price', 'stock', 'lowStockThreshold', 'isAvailable', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['id', 'businessId', 'categoryId', 'categoryName', 'name', 'description', 'price', 'stock', 'lowStockThreshold', 'imageUrl', 'sku', 'recipeItems', 'isAvailable', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'])
+          && isValidProduct(incoming(), businessId, productId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId);
+        allow update: if isVerified() && isValidId(businessId) && isValidId(productId)
+          && isValidProduct(incoming(), businessId, productId)
+          && incoming().id == existing().id
+          && incoming().businessId == existing().businessId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Owner: full catalog edits including price changes
+            (isBusinessOwner(businessId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'categoryId', 'categoryName', 'name', 'description', 'price', 'stock',
+              'lowStockThreshold', 'imageUrl', 'sku', 'recipeItems', 'isAvailable', 'isActive', 'sortOrder', 'updatedAt'
+            ]))
+            // Kasir: ONLY stock adjustment & auto-availability when completing/cancelling transactions (NEVER price!)
+            || (isCashierOrOwner(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'isAvailable', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(businessId) && isValidId(productId) && isBusinessOwner(businessId);
+      }
+
+      // ---------------------------------------------------------
+      // 5d. ORDERS (Public QR create; member read; tiered RBAC update)
+      // ---------------------------------------------------------
+      match /orders/{orderId} {
+        allow get: if isValidId(businessId) && isValidId(orderId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isValidId(businessId) && isValidId(orderId)
+          && incoming().keys().hasAll(['id', 'orderNumber', 'trackingCode', 'idempotencyKey', 'businessId', 'source', 'orderType', 'items', 'itemCount', 'subtotal', 'taxRatePercent', 'taxAmount', 'total', 'orderStatus', 'paymentStatus', 'paymentMethod', 'stockDeducted', 'stockRestored', 'dateKey', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['id', 'orderNumber', 'trackingCode', 'idempotencyKey', 'businessId', 'source', 'orderType', 'tableLabel', 'customerName', 'orderNote', 'items', 'itemCount', 'subtotal', 'taxRatePercent', 'taxAmount', 'total', 'orderStatus', 'paymentStatus', 'paymentMethod', 'paymentReference', 'cashTendered', 'changeAmount', 'paymentConfirmedBy', 'paymentConfirmedName', 'stockDeducted', 'stockRestored', 'createdByUid', 'createdByName', 'dateKey', 'createdAt', 'updatedAt'])
+          && isValidOrder(incoming(), businessId, orderId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(businessPath(businessId))
+          && get(businessPath(businessId)).data.isActive == true
+          && (
+            // Public customer self-order via QR catalog:
+            // MUST start as baru + belum_dibayar regardless of payment method selected!
+            (incoming().source == 'qr_catalog'
+              && incoming().orderStatus == 'baru'
+              && incoming().paymentStatus == 'belum_dibayar'
+              && incoming().stockDeducted == false
+              && incoming().stockRestored == false
+              && !('paymentConfirmedBy' in incoming())
+              && getAfter(/databases/$(database)/documents/publicOrders/$(incoming().trackingCode)).data.orderId == orderId)
+            // Authenticated Cashier/Owner direct POS transaction
+            || (incoming().source == 'pos_direct'
+              && isCashierOrOwner(businessId)
+              && incoming().createdByUid == request.auth.uid
+              && getAfter(/databases/$(database)/documents/publicOrders/$(incoming().trackingCode)).data.orderId == orderId)
+          );
+        allow update: if isVerified() && isValidId(businessId) && isValidId(orderId)
+          && isValidOrder(incoming(), businessId, orderId)
+          && incoming().id == existing().id
+          && incoming().orderNumber == existing().orderNumber
+          && incoming().trackingCode == existing().trackingCode
+          && incoming().idempotencyKey == existing().idempotencyKey
+          && incoming().businessId == existing().businessId
+          && incoming().source == existing().source
+          && incoming().items == existing().items
+          && incoming().subtotal == existing().subtotal
+          && incoming().taxRatePercent == existing().taxRatePercent
+          && incoming().taxAmount == existing().taxAmount
+          && incoming().total == existing().total
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Terminal state lock: once dibatalkan, only owner may adjust refund status
+            (existing().orderStatus == 'dibatalkan'
+              && isBusinessOwner(businessId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'refundReason', 'refundedBy', 'updatedAt']))
+            // Tier 1: Owner full lifecycle updates (confirm, process, complete, cancel, payment, refund)
+            || (existing().orderStatus != 'dibatalkan'
+              && isBusinessOwner(businessId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'orderStatus', 'paymentStatus', 'paymentMethod', 'paymentReference',
+                'cashTendered', 'changeAmount', 'paymentConfirmedBy', 'paymentConfirmedName',
+                'cancelReason', 'cancelledBy', 'refundReason', 'refundedBy',
+                'stockDeducted', 'stockRestored', 'updatedAt'
+              ]))
+            // Tier 2a: Cashier payment confirmation, order lifecycle, and conditional cancel
+            || (existing().orderStatus != 'dibatalkan'
+              && isCashierOrOwner(businessId)
+              && (incoming().orderStatus != 'dibatalkan' || canCashierCancel(businessId))
+              && incoming().paymentStatus != 'dikembalikan'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'orderStatus', 'paymentStatus', 'paymentMethod', 'paymentReference',
+                'cashTendered', 'changeAmount', 'paymentConfirmedBy', 'paymentConfirmedName',
+                'cancelReason', 'cancelledBy', 'stockDeducted', 'stockRestored', 'updatedAt'
+              ]))
+            // Tier 2b: Staff may ONLY advance orderStatus (baru -> dikonfirmasi -> diproses -> selesai)
+            || (existing().orderStatus != 'dibatalkan'
+              && existing().orderStatus != 'selesai'
+              && isActiveMember(businessId)
+              && incoming().orderStatus in ['dikonfirmasi', 'diproses', 'selesai']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt']))
+          );
+      }
+
+      // ---------------------------------------------------------
+      // 5e. STOCK LOGS (Immutable audit trail)
+      // ---------------------------------------------------------
+      match /stockLogs/{logId} {
+        allow get: if isValidId(businessId) && isValidId(logId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isVerified() && isValidId(businessId) && isValidId(logId)
+          && incoming().keys().hasAll(['id', 'businessId', 'productId', 'productName', 'changeQty', 'previousStock', 'newStock', 'reason', 'actorUid', 'actorName', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'businessId', 'productId', 'productName', 'orderId', 'orderNumber', 'changeQty', 'previousStock', 'newStock', 'reason', 'note', 'actorUid', 'actorName', 'createdAt'])
+          && isValidStockLog(incoming(), businessId, logId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && isCashierOrOwner(businessId);
+      }
+
+      // ---------------------------------------------------------
+      // 5f. DINING TABLES (Optional QR meja config)
+      // ---------------------------------------------------------
+      match /tables/{tableId} {
+        allow get: if isValidId(businessId) && isValidId(tableId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isVerified() && isValidId(businessId) && isValidId(tableId)
+          && incoming().keys().hasAll(['id', 'businessId', 'label', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'businessId', 'label', 'note', 'createdAt'])
+          && isValidTable(incoming(), businessId, tableId)
+          && incoming().createdAt == request.time
+          && isBusinessOwner(businessId);
+        allow delete: if isVerified() && isValidId(businessId) && isValidId(tableId) && isBusinessOwner(businessId);
+      }
+
+      // ---------------------------------------------------------
+      // 5g. INGREDIENTS (Raw material inventory)
+      // ---------------------------------------------------------
+      match /ingredients/{ingredientId} {
+        allow get: if isValidId(businessId) && isValidId(ingredientId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isVerified() && isValidId(businessId) && isValidId(ingredientId)
+          && incoming().keys().hasAll(['id', 'businessId', 'name', 'unit', 'stock', 'minStock', 'isActive', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['id', 'businessId', 'name', 'unit', 'stock', 'minStock', 'costPerUnit', 'supplier', 'isActive', 'createdAt', 'updatedAt'])
+          && isValidIngredient(incoming(), businessId, ingredientId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isBusinessOwner(businessId);
+        allow update: if isVerified() && isValidId(businessId) && isValidId(ingredientId)
+          && isValidIngredient(incoming(), businessId, ingredientId)
+          && incoming().id == existing().id
+          && incoming().businessId == existing().businessId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isBusinessOwner(businessId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'unit', 'stock', 'minStock', 'costPerUnit', 'supplier', 'isActive', 'updatedAt'
+            ]))
+            || (isCashierOrOwner(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(businessId) && isValidId(ingredientId) && isBusinessOwner(businessId);
+      }
+
+      // ---------------------------------------------------------
+      // 5h. INGREDIENT LOGS (Immutable audit trail)
+      // ---------------------------------------------------------
+      match /ingredientLogs/{logId} {
+        allow get: if isValidId(businessId) && isValidId(logId) && isActiveMember(businessId);
+        allow list: if isActiveMember(businessId);
+        allow create: if isVerified() && isValidId(businessId) && isValidId(logId)
+          && incoming().keys().hasAll(['id', 'businessId', 'ingredientId', 'ingredientName', 'unit', 'changeQty', 'previousStock', 'newStock', 'reason', 'actorUid', 'actorName', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'businessId', 'ingredientId', 'ingredientName', 'unit', 'changeQty', 'previousStock', 'newStock', 'reason', 'orderId', 'orderNumber', 'note', 'actorUid', 'actorName', 'createdAt'])
+          && isValidIngredientLog(incoming(), businessId, logId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && isCashierOrOwner(businessId);
+      }
+    }
+
+    // =========================================================
+    // 6. PUBLIC ORDER STATUS (Tracking by code ONLY; no list; no PII)
+    // =========================================================
+    match /publicOrders/{trackingCode} {
+      allow get: if isValidId(trackingCode) && trackingCode.size() <= 40;
+      allow create: if isValidId(trackingCode) && trackingCode.size() <= 40
+        && incoming().keys().hasAll(['trackingCode', 'orderId', 'orderNumber', 'businessId', 'businessName', 'businessSlug', 'orderType', 'orderStatus', 'paymentStatus', 'paymentMethod', 'itemCount', 'itemSummary', 'subtotal', 'taxAmount', 'total', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['trackingCode', 'orderId', 'orderNumber', 'businessId', 'businessName', 'businessSlug', 'orderType', 'tableLabel', 'orderStatus', 'paymentStatus', 'paymentMethod', 'itemCount', 'itemSummary', 'subtotal', 'taxAmount', 'total', 'createdAt', 'updatedAt'])
+        && isValidPublicOrder(incoming(), trackingCode)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/orders/$(incoming().orderId)).data.trackingCode == trackingCode
+        && (
+          (incoming().orderStatus == 'baru' && incoming().paymentStatus == 'belum_dibayar')
+          || isCashierOrOwner(incoming().businessId)
+        );
+      allow update: if isVerified() && isValidId(trackingCode) && trackingCode.size() <= 40
+        && isValidPublicOrder(incoming(), trackingCode)
+        && isActiveMember(existing().businessId)
+        && incoming().trackingCode == existing().trackingCode
+        && incoming().orderId == existing().orderId
+        && incoming().businessId == existing().businessId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'paymentStatus', 'paymentMethod', 'updatedAt']);
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "BizPOS",
+  "description": "Aplikasi kasir dan pemesanan mandiri QR untuk UMKM, kafe, warung, dan restoran dengan pemisahan data antarusaha.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

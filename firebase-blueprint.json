@@ -1,0 +1,351 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil privat pengguna terautentikasi untuk owner, kasir, dan staf.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "activeBusinessId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserMembership": {
+      "title": "UserMembership",
+      "description": "Indeks keanggotaan usaha milik pengguna.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "maxLength": 100 },
+        "businessSlug": { "type": "string", "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "role": { "type": "string", "enum": ["owner", "kasir", "staf"] },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "businessName", "businessSlug", "role", "status", "joinedAt"]
+    },
+    "BusinessSlug": {
+      "title": "BusinessSlug",
+      "description": "Pemetaan publik slug katalog ke ID usaha.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "businessId", "ownerUid", "isActive", "createdAt"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Profil usaha tunggal (satu outlet per usaha).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "category": { "type": "string", "maxLength": 40 },
+        "tagline": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 240 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "logoUrl": { "type": "string", "maxLength": 65000 },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isActive": { "type": "boolean" },
+        "receiptFooter": { "type": "string", "maxLength": 200 },
+        "taxEnabled": { "type": "boolean" },
+        "taxRatePercent": { "type": "number" },
+        "allowCashierCancel": { "type": "boolean" },
+        "allowCashierReports": { "type": "boolean" },
+        "paymentMethods": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "slug", "category", "ownerUid", "isActive", "taxEnabled", "taxRatePercent", "allowCashierCancel", "allowCashierReports", "paymentMethods", "createdAt", "updatedAt"]
+    },
+    "BusinessMember": {
+      "title": "BusinessMember",
+      "description": "Anggota tim dengan hak akses per usaha.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["owner", "kasir", "staf"] },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "businessId", "email", "displayName", "role", "status", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Undangan staf oleh owner berdasarkan email.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "maxLength": 100 },
+        "businessSlug": { "type": "string", "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["kasir", "staf"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "businessName", "businessSlug", "email", "role", "status", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Kategori produk katalog.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "imageUrl": { "type": "string", "maxLength": 65000 },
+        "sortOrder": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "name", "sortOrder", "isActive", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Produk di katalog dan POS dengan stok sederhana.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "categoryName": { "type": "string", "maxLength": 60 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 300 },
+        "price": { "type": "number" },
+        "stock": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 150000 },
+        "sku": { "type": "string", "maxLength": 40 },
+        "recipeItems": { "type": "array" },
+        "isAvailable": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "categoryId", "categoryName", "name", "price", "stock", "lowStockThreshold", "isAvailable", "isActive", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Pesanan pelanggan atau transaksi kasir dengan status pesanan dan pembayaran terpisah.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "trackingCode": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idempotencyKey": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "source": { "type": "string", "enum": ["qr_catalog", "pos_direct"] },
+        "orderType": { "type": "string", "enum": ["dine_in", "takeaway"] },
+        "tableLabel": { "type": "string", "maxLength": 30 },
+        "customerName": { "type": "string", "maxLength": 80 },
+        "orderNote": { "type": "string", "maxLength": 300 },
+        "items": { "type": "array" },
+        "itemCount": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "taxRatePercent": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "total": { "type": "number" },
+        "orderStatus": { "type": "string", "enum": ["baru", "dikonfirmasi", "diproses", "selesai", "dibatalkan"] },
+        "paymentStatus": { "type": "string", "enum": ["belum_dibayar", "dibayar", "dikembalikan"] },
+        "paymentMethod": { "type": "string", "enum": ["tunai", "qris", "transfer", "ewallet"] },
+        "paymentReference": { "type": "string", "maxLength": 100 },
+        "cashTendered": { "type": "number" },
+        "changeAmount": { "type": "number" },
+        "paymentConfirmedBy": { "type": "string", "maxLength": 128 },
+        "paymentConfirmedName": { "type": "string", "maxLength": 100 },
+        "cancelReason": { "type": "string", "maxLength": 240 },
+        "cancelledBy": { "type": "string", "maxLength": 128 },
+        "refundReason": { "type": "string", "maxLength": 240 },
+        "refundedBy": { "type": "string", "maxLength": 128 },
+        "stockDeducted": { "type": "boolean" },
+        "stockRestored": { "type": "boolean" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "dateKey": { "type": "string", "maxLength": 12, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderNumber", "trackingCode", "idempotencyKey", "businessId", "source", "orderType", "items", "itemCount", "subtotal", "taxRatePercent", "taxAmount", "total", "orderStatus", "paymentStatus", "paymentMethod", "stockDeducted", "stockRestored", "dateKey", "createdAt", "updatedAt"]
+    },
+    "PublicOrderStatus": {
+      "title": "PublicOrderStatus",
+      "description": "Status pelacakan pesanan publik tanpa data pribadi.",
+      "type": "object",
+      "properties": {
+        "trackingCode": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "maxLength": 100 },
+        "businessSlug": { "type": "string", "maxLength": 80 },
+        "orderType": { "type": "string", "enum": ["dine_in", "takeaway"] },
+        "tableLabel": { "type": "string", "maxLength": 30 },
+        "orderStatus": { "type": "string", "enum": ["baru", "dikonfirmasi", "diproses", "selesai", "dibatalkan"] },
+        "paymentStatus": { "type": "string", "enum": ["belum_dibayar", "dibayar", "dikembalikan"] },
+        "paymentMethod": { "type": "string", "enum": ["tunai", "qris", "transfer", "ewallet"] },
+        "itemCount": { "type": "number" },
+        "itemSummary": { "type": "string", "maxLength": 300 },
+        "subtotal": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "total": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["trackingCode", "orderId", "orderNumber", "businessId", "businessName", "businessSlug", "orderType", "orderStatus", "paymentStatus", "paymentMethod", "itemCount", "itemSummary", "subtotal", "taxAmount", "total", "createdAt", "updatedAt"]
+    },
+    "StockLog": {
+      "title": "StockLog",
+      "description": "Catatan riwayat pengurangan dan penyesuaian stok.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 100 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "changeQty": { "type": "number" },
+        "previousStock": { "type": "number" },
+        "newStock": { "type": "number" },
+        "reason": { "type": "string", "enum": ["sale", "cancel_restore", "manual_adjust"] },
+        "note": { "type": "string", "maxLength": 200 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "productId", "productName", "changeQty", "previousStock", "newStock", "reason", "actorUid", "actorName", "createdAt"]
+    },
+    "DiningTable": {
+      "title": "DiningTable",
+      "description": "Daftar meja opsional untuk pembuatan QR meja.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "note": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "label", "createdAt"]
+    },
+    "Ingredient": {
+      "title": "Ingredient",
+      "description": "Stok bahan baku untuk resep menu dan peringatan stok menipis.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "unit": { "type": "string", "enum": ["gram", "ml", "pcs", "kg", "liter", "pack", "sachet"] },
+        "stock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "costPerUnit": { "type": "number" },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "name", "unit", "stock", "minStock", "isActive", "createdAt", "updatedAt"]
+    },
+    "IngredientLog": {
+      "title": "IngredientLog",
+      "description": "Riwayat pergerakan stok bahan baku (restok, pemakaian, terbuang, penyesuaian).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ingredientId": { "type": "string", "maxLength": 128 },
+        "ingredientName": { "type": "string", "maxLength": 100 },
+        "unit": { "type": "string", "enum": ["gram", "ml", "pcs", "kg", "liter", "pack", "sachet"] },
+        "changeQty": { "type": "number" },
+        "previousStock": { "type": "number" },
+        "newStock": { "type": "number" },
+        "reason": { "type": "string", "enum": ["restock", "usage", "waste", "adjust"] },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 200 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ingredientId", "ingredientName", "unit", "changeQty", "previousStock", "newStock", "reason", "actorUid", "actorName", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil privat pengguna."
+    },
+    "/userMemberships/{uid}/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/UserMembership" },
+      "description": "Daftar usaha yang diikuti pengguna."
+    },
+    "/businessSlugs/{slug}": {
+      "schema": { "$ref": "#/entities/BusinessSlug" },
+      "description": "Indeks publik slug katalog ke ID usaha."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Dokumen induk profil usaha dan konfigurasi pembayaran."
+    },
+    "/businesses/{businessId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/BusinessMember" },
+      "description": "Anggota usaha dan peran RBAC."
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Undangan staf berdasarkan email."
+    },
+    "/businesses/{businessId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Kategori katalog usaha."
+    },
+    "/businesses/{businessId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Produk katalog dan kasir usaha."
+    },
+    "/businesses/{businessId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Pesanan pelanggan dan transaksi kasir."
+    },
+    "/publicOrders/{trackingCode}": {
+      "schema": { "$ref": "#/entities/PublicOrderStatus" },
+      "description": "Status pesanan publik untuk pelacakan pelanggan tanpa login."
+    },
+    "/businesses/{businessId}/stockLogs/{logId}": {
+      "schema": { "$ref": "#/entities/StockLog" },
+      "description": "Log audit pergerakan stok."
+    },
+    "/businesses/{businessId}/tables/{tableId}": {
+      "schema": { "$ref": "#/entities/DiningTable" },
+      "description": "Daftar meja opsional untuk QR meja."
+    },
+    "/businesses/{businessId}/ingredients/{ingredientId}": {
+      "schema": { "$ref": "#/entities/Ingredient" },
+      "description": "Daftar stok bahan baku milik usaha."
+    },
+    "/businesses/{businessId}/ingredientLogs/{logId}": {
+      "schema": { "$ref": "#/entities/IngredientLog" },
+      "description": "Riwayat perubahan stok bahan baku."
+    }
+  }
+}
