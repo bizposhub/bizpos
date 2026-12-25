@@ -1169,6 +1169,15 @@ export function subscribePublicOrder(
   );
 }
 
+function aggregateOrderItemQuantities(items: OrderItem[]): Map<string, number> {
+  const totals = new Map<string, number>();
+  for (const item of items) {
+    if (!item.productId) continue;
+    totals.set(item.productId, (totals.get(item.productId) || 0) + Math.max(0, item.qty));
+  }
+  return totals;
+}
+
 export async function confirmOrderPayment(params: {
   businessId: string;
   order: Order;
@@ -1181,10 +1190,14 @@ export async function confirmOrderPayment(params: {
 }): Promise<{ changeAmount: number }> {
   const orderRef = doc(db, 'businesses', params.businessId, 'orders', params.order.id);
   const publicRef = doc(db, 'publicOrders', params.order.trackingCode);
+  const safeActorName = (params.actorName || 'Kasir').trim().slice(0, 100) || 'Kasir';
 
   try {
     return await runTransaction(db, async (tx) => {
-      const orderSnap = await tx.get(orderRef);
+      const [orderSnap, publicSnap] = await Promise.all([
+        tx.get(orderRef),
+        tx.get(publicRef),
+      ]);
       if (!orderSnap.exists()) throw new Error('Pesanan tidak ditemukan.');
       const liveOrder = orderSnap.data() as Order;
       if (liveOrder.orderStatus === 'dibatalkan') {
@@ -1208,10 +1221,12 @@ export async function confirmOrderPayment(params: {
           : liveOrder.orderStatus;
 
       const shouldDeduct = nextStatus === 'selesai' && !liveOrder.stockDeducted;
+      const qtyByProduct = shouldDeduct ? aggregateOrderItemQuantities(liveOrder.items) : new Map<string, number>();
+      const productEntries = Array.from(qtyByProduct.entries());
       const productSnaps = shouldDeduct
         ? await Promise.all(
-            liveOrder.items.map((it) =>
-              tx.get(doc(db, 'businesses', params.businessId, 'products', it.productId))
+            productEntries.map(([productId]) =>
+              tx.get(doc(db, 'businesses', params.businessId, 'products', productId))
             )
           )
         : [];
@@ -1223,30 +1238,33 @@ export async function confirmOrderPayment(params: {
         cashTendered: params.paymentMethod === 'tunai' ? cashTendered : undefined,
         changeAmount: params.paymentMethod === 'tunai' ? changeAmount : undefined,
         paymentConfirmedBy: params.actorUid,
-        paymentConfirmedName: params.actorName.slice(0, 100),
+        paymentConfirmedName: safeActorName,
         orderStatus: nextStatus,
-        stockDeducted: shouldDeduct ? true : liveOrder.stockDeducted,
+        stockDeducted: shouldDeduct ? true : Boolean(liveOrder.stockDeducted),
         updatedAt: serverTimestamp(),
       });
 
       tx.update(orderRef, orderUpdate);
-      tx.update(publicRef, {
-        paymentStatus: 'dibayar',
-        paymentMethod: params.paymentMethod,
-        orderStatus: nextStatus,
-        updatedAt: serverTimestamp(),
-      });
+      if (publicSnap.exists()) {
+        tx.update(publicRef, {
+          paymentStatus: 'dibayar',
+          paymentMethod: params.paymentMethod,
+          orderStatus: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       if (shouldDeduct) {
-        for (let i = 0; i < liveOrder.items.length; i++) {
-          const item = liveOrder.items[i];
+        for (let i = 0; i < productEntries.length; i++) {
+          const [, totalQty] = productEntries[i];
           const pSnap = productSnaps[i];
-          if (!pSnap?.exists()) continue;
+          if (!pSnap?.exists() || totalQty <= 0) continue;
           const prod = pSnap.data() as Product;
-          const newStock = Math.max(0, prod.stock - item.qty);
+          const currentStock = Number.isFinite(prod.stock) ? prod.stock : 0;
+          const newStock = Math.max(0, currentStock - totalQty);
           tx.update(pSnap.ref, {
             stock: newStock,
-            isAvailable: newStock > 0 ? prod.isAvailable : false,
+            isAvailable: newStock > 0 ? Boolean(prod.isAvailable) : false,
             updatedAt: serverTimestamp(),
           });
           const logId = generateSafeId('stk');
@@ -1259,13 +1277,13 @@ export async function confirmOrderPayment(params: {
               productName: prod.name.slice(0, 100),
               orderId: liveOrder.id,
               orderNumber: liveOrder.orderNumber,
-              changeQty: -item.qty,
-              previousStock: prod.stock,
+              changeQty: -totalQty,
+              previousStock: currentStock,
               newStock,
               reason: 'sale',
               note: 'Stok berkurang saat transaksi selesai',
               actorUid: params.actorUid,
-              actorName: params.actorName.slice(0, 100),
+              actorName: safeActorName,
               createdAt: serverTimestamp(),
             })
           );
@@ -1292,10 +1310,14 @@ export async function updateOrderStatus(params: {
 }): Promise<void> {
   const orderRef = doc(db, 'businesses', params.businessId, 'orders', params.order.id);
   const publicRef = doc(db, 'publicOrders', params.order.trackingCode);
+  const safeActorName = (params.actorName || 'Kasir').trim().slice(0, 100) || 'Kasir';
 
   try {
     await runTransaction(db, async (tx) => {
-      const orderSnap = await tx.get(orderRef);
+      const [orderSnap, publicSnap] = await Promise.all([
+        tx.get(orderRef),
+        tx.get(publicRef),
+      ]);
       if (!orderSnap.exists()) throw new Error('Pesanan tidak ditemukan.');
       const liveOrder = orderSnap.data() as Order;
       if (liveOrder.orderStatus === 'dibatalkan') {
@@ -1307,10 +1329,12 @@ export async function updateOrderStatus(params: {
         params.nextStatus === 'selesai' &&
         !liveOrder.stockDeducted;
 
+      const qtyByProduct = shouldDeduct ? aggregateOrderItemQuantities(liveOrder.items) : new Map<string, number>();
+      const productEntries = Array.from(qtyByProduct.entries());
       const productSnaps = shouldDeduct
         ? await Promise.all(
-            liveOrder.items.map((it) =>
-              tx.get(doc(db, 'businesses', params.businessId, 'products', it.productId))
+            productEntries.map(([productId]) =>
+              tx.get(doc(db, 'businesses', params.businessId, 'products', productId))
             )
           )
         : [];
@@ -1324,21 +1348,24 @@ export async function updateOrderStatus(params: {
       }
 
       tx.update(orderRef, updateFields);
-      tx.update(publicRef, {
-        orderStatus: params.nextStatus,
-        updatedAt: serverTimestamp(),
-      });
+      if (publicSnap.exists()) {
+        tx.update(publicRef, {
+          orderStatus: params.nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       if (shouldDeduct) {
-        for (let i = 0; i < liveOrder.items.length; i++) {
-          const item = liveOrder.items[i];
+        for (let i = 0; i < productEntries.length; i++) {
+          const [, totalQty] = productEntries[i];
           const pSnap = productSnaps[i];
-          if (!pSnap?.exists()) continue;
+          if (!pSnap?.exists() || totalQty <= 0) continue;
           const prod = pSnap.data() as Product;
-          const newStock = Math.max(0, prod.stock - item.qty);
+          const currentStock = Number.isFinite(prod.stock) ? prod.stock : 0;
+          const newStock = Math.max(0, currentStock - totalQty);
           tx.update(pSnap.ref, {
             stock: newStock,
-            isAvailable: newStock > 0 ? prod.isAvailable : false,
+            isAvailable: newStock > 0 ? Boolean(prod.isAvailable) : false,
             updatedAt: serverTimestamp(),
           });
           const logId = generateSafeId('stk');
@@ -1351,13 +1378,13 @@ export async function updateOrderStatus(params: {
               productName: prod.name.slice(0, 100),
               orderId: liveOrder.id,
               orderNumber: liveOrder.orderNumber,
-              changeQty: -item.qty,
-              previousStock: prod.stock,
+              changeQty: -totalQty,
+              previousStock: currentStock,
               newStock,
               reason: 'sale',
               note: 'Stok berkurang saat pesanan selesai',
               actorUid: params.actorUid,
-              actorName: params.actorName.slice(0, 100),
+              actorName: safeActorName,
               createdAt: serverTimestamp(),
             })
           );
@@ -1379,10 +1406,14 @@ export async function cancelOrder(params: {
 }): Promise<void> {
   const orderRef = doc(db, 'businesses', params.businessId, 'orders', params.order.id);
   const publicRef = doc(db, 'publicOrders', params.order.trackingCode);
+  const safeActorName = (params.actorName || 'Kasir').trim().slice(0, 100) || 'Kasir';
 
   try {
     await runTransaction(db, async (tx) => {
-      const orderSnap = await tx.get(orderRef);
+      const [orderSnap, publicSnap] = await Promise.all([
+        tx.get(orderRef),
+        tx.get(publicRef),
+      ]);
       if (!orderSnap.exists()) throw new Error('Pesanan tidak ditemukan.');
       const liveOrder = orderSnap.data() as Order;
       if (liveOrder.orderStatus === 'dibatalkan') {
@@ -1390,12 +1421,14 @@ export async function cancelOrder(params: {
       }
 
       const shouldRestore =
-        params.restoreStock && liveOrder.stockDeducted && !liveOrder.stockRestored;
+        params.restoreStock && Boolean(liveOrder.stockDeducted) && !liveOrder.stockRestored;
 
+      const qtyByProduct = shouldRestore ? aggregateOrderItemQuantities(liveOrder.items) : new Map<string, number>();
+      const productEntries = Array.from(qtyByProduct.entries());
       const productSnaps = shouldRestore
         ? await Promise.all(
-            liveOrder.items.map((it) =>
-              tx.get(doc(db, 'businesses', params.businessId, 'products', it.productId))
+            productEntries.map(([productId]) =>
+              tx.get(doc(db, 'businesses', params.businessId, 'products', productId))
             )
           )
         : [];
@@ -1404,21 +1437,24 @@ export async function cancelOrder(params: {
         orderStatus: 'dibatalkan',
         cancelReason: params.reason.trim().slice(0, 240),
         cancelledBy: params.actorUid,
-        stockRestored: shouldRestore ? true : liveOrder.stockRestored,
+        stockRestored: shouldRestore ? true : Boolean(liveOrder.stockRestored),
         updatedAt: serverTimestamp(),
       });
-      tx.update(publicRef, {
-        orderStatus: 'dibatalkan',
-        updatedAt: serverTimestamp(),
-      });
+      if (publicSnap.exists()) {
+        tx.update(publicRef, {
+          orderStatus: 'dibatalkan',
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       if (shouldRestore) {
-        for (let i = 0; i < liveOrder.items.length; i++) {
-          const item = liveOrder.items[i];
+        for (let i = 0; i < productEntries.length; i++) {
+          const [, totalQty] = productEntries[i];
           const pSnap = productSnaps[i];
-          if (!pSnap?.exists()) continue;
+          if (!pSnap?.exists() || totalQty <= 0) continue;
           const prod = pSnap.data() as Product;
-          const newStock = prod.stock + item.qty;
+          const currentStock = Number.isFinite(prod.stock) ? prod.stock : 0;
+          const newStock = currentStock + totalQty;
           tx.update(pSnap.ref, {
             stock: newStock,
             isAvailable: true,
@@ -1434,13 +1470,13 @@ export async function cancelOrder(params: {
               productName: prod.name.slice(0, 100),
               orderId: liveOrder.id,
               orderNumber: liveOrder.orderNumber,
-              changeQty: item.qty,
-              previousStock: prod.stock,
+              changeQty: totalQty,
+              previousStock: currentStock,
               newStock,
               reason: 'cancel_restore',
               note: `Pembatalan: ${params.reason.trim().slice(0, 150)}`,
               actorUid: params.actorUid,
-              actorName: params.actorName.slice(0, 100),
+              actorName: safeActorName,
               createdAt: serverTimestamp(),
             })
           );
@@ -1462,18 +1498,25 @@ export async function refundOrderPayment(params: {
   const publicRef = doc(db, 'publicOrders', params.order.trackingCode);
 
   try {
-    const batch = writeBatch(db);
-    batch.update(orderRef, {
-      paymentStatus: 'dikembalikan',
-      refundReason: params.reason.trim().slice(0, 240),
-      refundedBy: params.actorUid,
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const [orderSnap, publicSnap] = await Promise.all([
+        tx.get(orderRef),
+        tx.get(publicRef),
+      ]);
+      if (!orderSnap.exists()) throw new Error('Pesanan tidak ditemukan.');
+      tx.update(orderRef, {
+        paymentStatus: 'dikembalikan',
+        refundReason: params.reason.trim().slice(0, 240),
+        refundedBy: params.actorUid,
+        updatedAt: serverTimestamp(),
+      });
+      if (publicSnap.exists()) {
+        tx.update(publicRef, {
+          paymentStatus: 'dikembalikan',
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
-    batch.update(publicRef, {
-      paymentStatus: 'dikembalikan',
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, orderRef.path);
   }

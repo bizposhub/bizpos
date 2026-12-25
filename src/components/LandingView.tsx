@@ -106,7 +106,7 @@ export function LandingView({
               ) : (
                 <>
                   <LogIn className="w-4 h-4" />
-                  Masuk
+                  Daftar / Masuk
                 </>
               )}
             </button>
@@ -136,7 +136,7 @@ export function LandingView({
                   onClick={isSignedIn ? onEnterWorkspace : onSignIn}
                   className="ui-coral-btn group min-h-[48px] inline-flex items-center justify-center gap-2.5 px-7 py-2.5 rounded-xl text-sm font-bold active:scale-[0.98] whitespace-nowrap"
                 >
-                  {isSignedIn ? 'Buka Ringkasan Usaha' : 'Mulai dengan Google'}
+                  {isSignedIn ? 'Buka Ringkasan Usaha' : 'Daftar / Masuk dengan Google'}
                   <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
                 </button>
                 <a

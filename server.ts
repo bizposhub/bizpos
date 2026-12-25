@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -6,6 +7,110 @@ import { GoogleGenAI } from '@google/genai';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
+
+function loadFirebaseProjectId(): string {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { projectId?: unknown };
+      if (typeof cfg.projectId === 'string' && cfg.projectId.trim()) {
+        return cfg.projectId.trim();
+      }
+    }
+  } catch {
+    // Ignore config read error; token verifier will fail closed.
+  }
+  return '';
+}
+
+const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+let certCache: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getGooglePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (certCache && certCache.expiresAt > now) {
+    return certCache.certs;
+  }
+  const resp = await fetch(GOOGLE_CERTS_URL);
+  if (!resp.ok) {
+    throw new Error('Failed to load verification certificates');
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/);
+  const maxAgeSec = maxAgeMatch ? Math.min(21600, Math.max(60, Number(maxAgeMatch[1]))) : 3600;
+  certCache = { certs, expiresAt: now + maxAgeSec * 1000 };
+  return certs;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T | null {
+  try {
+    const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), '=');
+    return JSON.parse(Buffer.from(padded, 'base64').toString('utf-8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseIdToken(authHeader: string | undefined): Promise<{ uid: string } | null> {
+  if (!FIREBASE_PROJECT_ID || !authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  const header = decodeBase64UrlJson<{ alg?: unknown; kid?: unknown }>(parts[0]);
+  const payload = decodeBase64UrlJson<{
+    iss?: unknown;
+    aud?: unknown;
+    sub?: unknown;
+    exp?: unknown;
+    iat?: unknown;
+    email_verified?: unknown;
+  }>(parts[1]);
+
+  if (!header || !payload || header.alg !== 'RS256' || typeof header.kid !== 'string') {
+    return null;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+  if (
+    payload.iss !== expectedIssuer ||
+    payload.aud !== FIREBASE_PROJECT_ID ||
+    typeof payload.sub !== 'string' ||
+    payload.sub.length === 0 ||
+    payload.sub.length > 128 ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    typeof payload.iat !== 'number' ||
+    payload.iat > nowSec + 300 ||
+    payload.email_verified !== true
+  ) {
+    return null;
+  }
+
+  const certs = await getGooglePublicCerts();
+  const cert = certs[header.kid];
+  if (!cert) return null;
+
+  const signature = Buffer.from(
+    parts[2].replace(/-/g, '+').replace(/_/g, '/').padEnd(parts[2].length + ((4 - (parts[2].length % 4)) % 4), '='),
+    'base64'
+  );
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  verifier.end();
+  if (!verifier.verify(cert, signature)) {
+    return null;
+  }
+
+  return { uid: payload.sub };
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -114,8 +219,25 @@ async function startServer() {
   });
 
   app.post('/api/ai-insights', async (req: Request, res: Response) => {
+    let verifiedUser: { uid: string } | null = null;
+    try {
+      verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
+    } catch {
+      res.status(503).json({
+        error: 'Layanan verifikasi akun sedang tidak tersedia. Coba sebentar lagi.',
+      });
+      return;
+    }
+
+    if (!verifiedUser) {
+      res.status(401).json({
+        error: 'Silakan masuk dengan akun BizPOS yang terverifikasi untuk memakai fitur ini.',
+      });
+      return;
+    }
+
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    if (isRateLimited(clientIp)) {
+    if (isRateLimited(`${verifiedUser.uid}:${clientIp}`)) {
       res.status(429).json({
         error: 'Permintaan sedang terlalu sering. Tunggu sebentar lalu coba lagi.',
       });

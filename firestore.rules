@@ -577,19 +577,23 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isBusinessOwner(businessId);
         allow update: if isVerified() && isValidId(businessId) && isValidId(productId)
-          && isValidProduct(incoming(), businessId, productId)
           && incoming().id == existing().id
           && incoming().businessId == existing().businessId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
             // Owner: full catalog edits including price changes
-            (isBusinessOwner(businessId) && incoming().diff(existing()).affectedKeys().hasOnly([
-              'categoryId', 'categoryName', 'name', 'description', 'price', 'stock',
-              'lowStockThreshold', 'imageUrl', 'sku', 'recipeItems', 'isAvailable', 'isActive', 'sortOrder', 'updatedAt'
-            ]))
-            // Kasir: ONLY stock adjustment & auto-availability when completing/cancelling transactions (NEVER price!)
-            || (isCashierOrOwner(businessId) && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'isAvailable', 'updatedAt']))
+            (isBusinessOwner(businessId)
+              && isValidProduct(incoming(), businessId, productId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'categoryId', 'categoryName', 'name', 'description', 'price', 'stock',
+                'lowStockThreshold', 'imageUrl', 'sku', 'recipeItems', 'isAvailable', 'isActive', 'sortOrder', 'updatedAt'
+              ]))
+            // Kasir/Owner: ONLY stock adjustment & auto-availability when completing/cancelling transactions (NEVER price!)
+            || (isCashierOrOwner(businessId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'isAvailable', 'updatedAt'])
+              && incoming().stock is number && incoming().stock >= 0 && incoming().stock <= 1000000
+              && incoming().isAvailable is bool)
           );
         allow delete: if isVerified() && isValidId(businessId) && isValidId(productId) && isBusinessOwner(businessId);
       }
@@ -762,7 +766,7 @@ service cloud.firestore {
           (incoming().orderStatus == 'baru' && incoming().paymentStatus == 'belum_dibayar')
           || isCashierOrOwner(incoming().businessId)
         );
-      allow update: if isVerified() && isValidId(trackingCode) && trackingCode.size() <= 40
+      allow update: if isVerified() && resource != null && isValidId(trackingCode) && trackingCode.size() <= 40
         && isValidPublicOrder(incoming(), trackingCode)
         && isActiveMember(existing().businessId)
         && incoming().trackingCode == existing().trackingCode

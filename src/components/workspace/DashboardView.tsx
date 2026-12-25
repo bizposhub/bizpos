@@ -26,6 +26,7 @@ import {
 } from 'recharts';
 import type { AppView, Business, Order, PaymentMethod, Product } from '../../types/pos';
 import { formatRupiah, ORDER_TYPE_LABEL, PAYMENT_METHOD_LABEL, toDateKey } from '../../lib/constants';
+import { auth } from '../../lib/firebase';
 
 interface DashboardViewProps {
   business: Business;
@@ -214,9 +215,16 @@ export function DashboardView({ business, orders, products, onNavigate }: Dashbo
     setAiLoading(true);
     setAiError('');
     try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error('Silakan masuk kembali untuk memuat ringkasan penjualan.');
+      }
       const response = await fetch('/api/ai-insights', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           businessName: business.name,
           businessCategory: business.category,
